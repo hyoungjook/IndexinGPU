@@ -71,15 +71,31 @@ struct gpu_masstree {
     allocate();
   }
 
+  gpu_masstree(const host_allocator_type& host_allocator,
+               const host_reclaimer_type& host_reclaimer,
+               size_type root)
+      : root_index_(root)
+      , allocator_(host_allocator.get_device_instance())
+      , reclaimer_(host_reclaimer.get_device_instance()) {}
+
+  template <typename Tile>
+  DEVICE_QUALIFIER device_allocator_context_type get_allocator_context(const Tile& tile) const {
+    return device_allocator_context_type(allocator_, tile);
+  }
+
+  template <typename Tile>
+  DEVICE_QUALIFIER void cooperative_initialize(
+      const Tile& tile, device_allocator_context_type& allocator) {
+    allocate_root_node(&root_index_, tile, allocator);
+  }
+
   gpu_masstree& operator=(const gpu_masstree& other) = delete;
   gpu_masstree(const gpu_masstree& other)
       : root_index_(other.root_index_)
       , allocator_(other.allocator_)
       , reclaimer_(other.reclaimer_) {}
 
-  ~gpu_masstree() {
-    deallocate();
-  }
+  ~gpu_masstree() = default;
 
   // host-side APIs
   // if key_lengths == NULL, we use max_key_length as a fixed length
@@ -1354,7 +1370,7 @@ struct gpu_masstree {
 
  public:
   // device-side debug functions
-  template <typename tile_type, typename Func>
+  template <bool PostOrder = false, typename tile_type, typename Func>
   DEVICE_QUALIFIER void cooperative_traverse_tree_nodes(Func& task, const tile_type& tile) {
     // debug-purpose, so inefficient implementation
     // called with single warp, BFS
@@ -1372,10 +1388,8 @@ struct gpu_masstree {
       stack_size--;
       node_type current_node = node_type(current_node_index, tile, allocator);
       current_node.template load<utils::memory_order::weak>();
-      if (num_traversed_children == 0) {
-        // first time visiting
-        task.exec(current_node, tile, allocator);
-      }
+      if constexpr (!PostOrder)
+        if (num_traversed_children == 0) task.exec(current_node, tile, allocator);
       if (num_traversed_children < current_node.num_keys()) {
         num_traversed_children++;
         stack.push(current_node_index, num_traversed_children);
@@ -1390,8 +1404,47 @@ struct gpu_masstree {
           stack.push(current_node_index, num_traversed_children);
           stack_size++;
         }
+      } else if constexpr (PostOrder) {
+        task.exec(current_node, tile, allocator);
       }
     }
+  }
+
+  struct quiescent_deallocator {
+    device_allocator_context_type& allocator;
+    DEVICE_QUALIFIER void retire_perlane(size_type index) {
+      allocator.deallocate_perlane(index);
+    }
+    template <typename Tile>
+    DEVICE_QUALIFIER void retire(size_type index, const Tile& tile) {
+      allocator.deallocate_coop(index, tile);
+    }
+  };
+
+  struct deallocate_node_task {
+    template <typename Node, typename Tile>
+    DEVICE_QUALIFIER void exec(const Node& node, const Tile& tile,
+                               device_allocator_context_type& allocator) {
+      quiescent_deallocator deallocator{allocator};
+      if (node.is_border()) {
+        for (uint32_t i = 0; i < node.num_keys(); ++i) {
+          if (node.get_keystate_from_location(i) != Node::KEYSTATE_SUFFIX) continue;
+          suffix_node<Tile, device_allocator_context_type> suffix(
+              node.get_value_from_location(i), tile, allocator);
+          suffix.load_head();
+          suffix.retire(deallocator);
+        }
+      }
+      allocator.deallocate_coop(node.get_node_index(), tile);
+    }
+  };
+
+  // Explicit destruction only: kernel arguments and other copies are borrowed views.
+  template <typename Tile>
+  DEVICE_QUALIFIER void cooperative_deallocate(const Tile& tile) {
+    deallocate_node_task task;
+    cooperative_traverse_tree_nodes<true>(task, tile);
+    if (tile.thread_rank() == 0) root_index_ = invalid_pointer;
   }
 
   template <typename func>
@@ -1515,7 +1568,7 @@ struct gpu_masstree {
   template <typename tile_type>
   DEVICE_QUALIFIER void allocate_root_node(size_type* d_root_index, const tile_type& tile, device_allocator_context_type& allocator) {
     auto root_index = allocator.allocate(tile);
-    *d_root_index = root_index;
+    if (tile.thread_rank() == 0) *d_root_index = root_index;
     using node_type = masstree_node<tile_type, device_allocator_context_type>;
     auto root_node = node_type(root_index, tile, allocator);
     root_node.initialize_root();
@@ -1525,8 +1578,6 @@ struct gpu_masstree {
   void allocate() {
     initialize();
   }
-
-  void deallocate() {}
 
   void initialize() {
     const uint32_t num_blocks = 1;

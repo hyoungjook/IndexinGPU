@@ -36,14 +36,15 @@ struct simple_slab_allocator {
   struct device_instance_type {
     void* pool_;
     pointer_type total_blocks_;
-    std::size_t num_allocated_slabs() const {
+    std::size_t num_allocated_slabs(cudaStream_t stream = nullptr) const {
       using bitmap_type = uint32_t;
       auto total_bitmap_bytes = (static_cast<std::size_t>(total_blocks_) * num_slabs_in_block_) / 8;
       bitmap_type *h_bitmap = new bitmap_type[total_bitmap_bytes / sizeof(bitmap_type)];
-      cuda_try(cudaMemcpy(h_bitmap,
+      cuda_try(cudaMemcpyAsync(h_bitmap,
                           reinterpret_cast<void*>(reinterpret_cast<uint8_t*>(pool_) - total_bitmap_bytes),
                           total_bitmap_bytes,
-                          cudaMemcpyDeviceToHost));
+                          cudaMemcpyDeviceToHost, stream));
+      cuda_try(cudaStreamSynchronize(stream));
       std::size_t slab_count = 0;
       for (std::size_t i = 0; i < total_bitmap_bytes / sizeof(bitmap_type); i++) {
         slab_count += __builtin_popcount(h_bitmap[i]);
