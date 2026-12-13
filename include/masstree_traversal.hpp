@@ -19,6 +19,7 @@ namespace GpuMasstree::traversal {
 struct Slot {
   uint64_t sequence;
   uint32_t node;
+  uint32_t job;
 };
 
 struct Counters {
@@ -55,7 +56,7 @@ struct Queue {
   }
 
   // Used only by the seeding kernel, before workers start; roots must fit.
-  DEVICE_QUALIFIER void seed(uint32_t node) const {
+  DEVICE_QUALIFIER void seed(uint32_t node, uint32_t job = 0) const {
     if (node == UINT32_MAX) return;
     cuda::atomic_ref<uint64_t, cuda::thread_scope_device>(counters->outstanding)
         .fetch_add(1, cuda::memory_order_relaxed);
@@ -63,13 +64,15 @@ struct Queue {
                               .fetch_add(1, cuda::memory_order_relaxed);
     auto& slot = slots[position & (capacity - 1)];
     slot.node = node;
+    slot.job = job;
     cuda::atomic_ref<uint64_t, cuda::thread_scope_device>(slot.sequence)
         .store(position + 1, cuda::memory_order_release);
   }
 
   // Each set bit supplies one lane's node. Return the lanes actually published.
   template <typename Tile>
-  DEVICE_QUALIFIER uint32_t publish(uint32_t node, uint32_t mask, const Tile& tile) const {
+  DEVICE_QUALIFIER uint32_t publish(uint32_t node, uint32_t job, uint32_t mask,
+                                   const Tile& tile) const {
     if (!mask) return 0;
     uint64_t position = 0;
     if (tile.thread_rank() == 0)
@@ -95,6 +98,7 @@ struct Queue {
     if (active && rank < accepted) {
       auto& slot = slots[(position + rank) & (capacity - 1)];
       slot.node = node;
+      slot.job = job;
       cuda::atomic_ref<uint64_t, cuda::thread_scope_device>(slot.sequence)
           .store(position + rank + 1, cuda::memory_order_release);
     }
@@ -102,7 +106,8 @@ struct Queue {
   }
 
   template <typename Tile>
-  DEVICE_QUALIFIER bool pop(uint32_t& node, uint64_t& ticket, const Tile& tile) const {
+  DEVICE_QUALIFIER bool pop(uint32_t& node, uint32_t& job, uint64_t& ticket,
+                            const Tile& tile) const {
     // An idle worker retains its ticket until publication or global termination.
     // This avoids head-CAS contention without spinning a producer on a full ring.
     if (ticket == UINT64_MAX) {
@@ -117,11 +122,13 @@ struct Queue {
       auto sequence = cuda::atomic_ref<uint64_t, cuda::thread_scope_device>(slot.sequence);
       if (sequence.load(cuda::memory_order_acquire) == ticket + 1) {
         node = slot.node;
+        job = slot.job;
         sequence.store(ticket + capacity, cuda::memory_order_release);
         found = true;
       }
     }
     node = tile.shfl(node, 0);
+    job = tile.shfl(job, 0);
     found = tile.shfl(found, 0);
     tile.sync();
     if (found) ticket = UINT64_MAX;
@@ -152,11 +159,12 @@ struct StackAllocator {
 };
 
 template <typename Stack, typename Tile>
-DEVICE_QUALIFIER void publish_or_keep(Queue queue, uint32_t node, uint32_t mask,
+DEVICE_QUALIFIER void publish_or_keep(Queue queue, uint32_t node, uint32_t job, uint32_t mask,
                                       Stack& stack, uint32_t& local_count, const Tile& tile) {
-  mask &= ~queue.publish(node, mask, tile);
+  mask &= ~queue.publish(node, job, mask, tile);
   while (mask) {
-    stack.push(tile.shfl(node, __ffs(mask) - 1));
+    const uint32_t lane = __ffs(mask) - 1;
+    stack.push(tile.shfl(node, lane), tile.shfl(job, lane));
     ++local_count;
     mask &= mask - 1;
   }
@@ -168,24 +176,30 @@ DEVICE_QUALIFIER void cooperative_traverse(Queue queue, Context& allocator, Visi
                                            const Tile& tile, uint32_t worker) {
   using Node = masstree_node<Tile, Context>;
   StackAllocator<Context> stack_allocator{allocator};
-  utils::dynamic_stack_u32<1, Tile, StackAllocator<Context>> stack(stack_allocator, tile);
+  utils::dynamic_stack_u32<2, Tile, StackAllocator<Context>> stack(stack_allocator, tile);
   uint32_t local_count = 0;
   uint64_t ticket = UINT64_MAX;
   for (;;) {
     uint32_t current = UINT32_MAX;
+    uint32_t job = 0;
     if (local_count) {
-      stack.pop(current);
+      stack.pop(current, job);
       --local_count;
       const uint32_t count = min(local_count, uint32_t{15});
       uint32_t donation = UINT32_MAX;
+      uint32_t donation_job = 0;
       for (uint32_t i = 0; i < count; ++i) {
-        uint32_t pending;
-        stack.pop(pending);
-        if (tile.thread_rank() == i) donation = pending;
+        uint32_t pending, pending_job;
+        stack.pop(pending, pending_job);
+        if (tile.thread_rank() == i) {
+          donation = pending;
+          donation_job = pending_job;
+        }
       }
       local_count -= count;
-      publish_or_keep(queue, donation, (uint32_t{1} << count) - 1, stack, local_count, tile);
-    } else if (!queue.pop(current, ticket, tile)) {
+      publish_or_keep(queue, donation, donation_job, (uint32_t{1} << count) - 1,
+                      stack, local_count, tile);
+    } else if (!queue.pop(current, job, ticket, tile)) {
       if (queue.done(tile)) break;
       __nanosleep(64);
       continue;
@@ -198,8 +212,8 @@ DEVICE_QUALIFIER void cooperative_traverse(Queue queue, Context& allocator, Visi
     const uint32_t children = tile.ballot(tile.thread_rank() < node.num_keys() &&
         (!node.is_border() || state == Node::KEYSTATE_LINK));
     queue.add_work(__popc(children), tile);
-    publish_or_keep(queue, child, children, stack, local_count, tile);
-    visitor.exec(node, tile, allocator, worker);
+    publish_or_keep(queue, child, job, children, stack, local_count, tile);
+    visitor.exec(node, tile, allocator, worker, job);
     queue.complete(tile);
   }
 }

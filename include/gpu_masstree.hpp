@@ -1428,7 +1428,8 @@ struct gpu_masstree {
   struct deallocate_node_task {
     template <typename Node, typename Tile>
     DEVICE_QUALIFIER void exec(const Node& node, const Tile& tile,
-                               device_allocator_context_type& allocator, uint32_t) {
+                               device_allocator_context_type& allocator, uint32_t,
+                               uint32_t = 0) {
       quiescent_deallocator deallocator{allocator};
       if (node.is_border()) {
         for (uint32_t i = 0; i < node.num_keys(); ++i) {
