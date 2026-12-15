@@ -142,11 +142,17 @@ struct device_allocator_context<simple_slab_linear_allocator<slab_size>> {
   DEVICE_QUALIFIER pointer_type allocate(const tile_type& tile) {
     pointer_type slab_index = try_allocate_in_block(block_index_, tile);
     if (slab_index == invalid_pointer) {
-      uint32_t trials = 0;
-      while (slab_index == invalid_pointer) {
-        trials++;
+      uint32_t trials = 1;
+      while (slab_index == invalid_pointer && trials < alloc_.total_blocks_) {
         block_index_ = next_index(block_index_, trials);
         slab_index = try_allocate_in_block(block_index_, tile);
+        trials++;
+      }
+      if (slab_index == invalid_pointer) {
+        if (tile.thread_rank() == 0) {
+          printf("simple_slab_allocator: pool exhausted\n");
+        }
+        __trap();
       }
     }
     pointer_type ptr = (block_index_ * num_slabs_in_block_) + slab_index;
