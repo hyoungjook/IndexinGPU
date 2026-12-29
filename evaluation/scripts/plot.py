@@ -690,7 +690,7 @@ def value_length_plots(configs_and_results, plot_file_prefix):
     ]
     legend_handles = {}
     for idx, (index_types, result_type) in enumerate(plot_spec):
-        fig, ax = _make_fixed_plot_area_figure(1.3, 1.1,
+        fig, ax = _make_fixed_plot_area_figure(1.5, 1.1,
             include_xlabel=True,
             include_ylabel=(idx == 0),
         )
@@ -893,7 +893,7 @@ def tile_plots(configs_and_results, plot_file_prefix):
     legend_handles = []
     legend_labels = []
     for idx, index_type in enumerate(index_types):
-        fig, ax = _make_fixed_plot_area_figure(2, 1.3,
+        fig, ax = _make_fixed_plot_area_figure(2.5, 1.3,
             include_xlabel=True,
             include_ylabel=(idx == 0)
         )
@@ -1014,7 +1014,7 @@ def merge_plots(configs_and_results, plot_file_prefix):
     legend_handles = []
     legend_labels = []
     for idx, index_type in enumerate(index_types):
-        fig_width = 3 if idx == 0 else 2.6
+        fig_width = 3.3 if idx == 0 else 2.9
         fig, axes = plt.subplots(1, 3, figsize=(fig_width, 1.7), constrained_layout=True)
         for key_idx, (prefix_length, key_length) in enumerate(EXP_MERGE_KEY_LENGTHS):
             for merge_idx, merge_level in enumerate([0, EXP_MAX_MERGE_LEVEL[index_type]]):
@@ -1056,7 +1056,7 @@ def merge_plots(configs_and_results, plot_file_prefix):
     mt_xticklabels = ['Naive', 'Merge\nNodes', '+PPM', '+Root\nCollect']
     et_xticklabels = ['Naive', 'Merge\nChains', '+Merge\nBuckets']
     for idx, index_type in enumerate(index_types):
-        fig, ax = _make_fixed_plot_area_figure(0.6 * len(tputs[index_type]['avg']), 1.2,
+        fig, ax = _make_fixed_plot_area_figure(0.8 * len(tputs[index_type]['avg']), 1.2,
             include_xlabel=False, include_ylabel=(idx == 0))
         avg_values = _convert_mops_to_bops(tputs[index_type]['avg'], index_type)
         min_values = _convert_mops_to_bops(tputs[index_type]['min'], index_type)
@@ -1114,6 +1114,8 @@ def intro_plots(configs_and_results, plot_file_prefix):
                     ConfigType.valuelen_min: DEFAULT_VALUE_LENGTH_OVERVIEW,
                     ConfigType.valuelen_max: DEFAULT_VALUE_LENGTH_OVERVIEW,
                 }
+                if index_type in INDEX_TYPES_ROBUST + INDEX_TYPES_GPU_BASELINE:
+                    desired_config[ConfigType.use_pinned_host_memory] = 0
                 if result_type == ResultType.lookup:
                     desired_config[ConfigType.num_lookups] = BATCH_SIZE_MEME
                 elif result_type == ResultType.scan:
@@ -1131,7 +1133,7 @@ def intro_plots(configs_and_results, plot_file_prefix):
                 }
     # plot
     for idx, index_types, result_types in plot_spec:
-        fig, ax = _make_fixed_plot_area_figure(0.8 * len(result_types), 1.2,
+        fig, ax = _make_fixed_plot_area_figure(0.9 * len(result_types), 1.2,
             include_xlabel=False, include_ylabel=(idx == 0))
         bar_width = 0.22 if idx == 0 else 0.22 * 3 / len(index_types)
         bar_spacing = bar_width * 1.2
@@ -1223,7 +1225,7 @@ def load_factor_plots(configs_and_results, plot_file_prefix):
     legend_handles = []
     legend_labels = []
     for idx, result_type in enumerate(result_types):
-        fig, ax = _make_fixed_plot_area_figure(1.3, 1.1,
+        fig, ax = _make_fixed_plot_area_figure(1.5, 1.1,
             include_xlabel=True,
             include_ylabel=(idx == 0),
         )
@@ -1304,7 +1306,7 @@ def batch_plots(configs_and_results, plot_file_prefix):
     legend_handles = []
     legend_labels = []
     for idx, (plot_name, plot_data, ylabel, log_y) in enumerate(plot_spec):
-        fig, ax = _make_fixed_plot_area_figure(2, 1.3,
+        fig, ax = _make_fixed_plot_area_figure(2.3, 1.3,
             include_xlabel=True,
             include_ylabel=True,
         )
@@ -1364,8 +1366,8 @@ def meme_plots(configs_and_results, plot_file_prefix, cpu_input_plot=False):
                 ConfigType.valuelen_min: DEFAULT_VALUE_LENGTH_OVERVIEW,
                 ConfigType.valuelen_max: DEFAULT_VALUE_LENGTH_OVERVIEW,
             }
-            if cpu_input_plot and index_type in INDEX_TYPES_ROBUST + INDEX_TYPES_GPU_BASELINE:
-                desired_config[ConfigType.use_pinned_host_memory] = 1
+            if index_type in INDEX_TYPES_ROBUST + INDEX_TYPES_GPU_BASELINE:
+                desired_config[ConfigType.use_pinned_host_memory] = 1 if cpu_input_plot else 0
             if result_type == ResultType.lookup:
                 desired_config[ConfigType.num_lookups] = BATCH_SIZE_MEME
             elif result_type in [ResultType.insert, ResultType.delete]:
@@ -1520,7 +1522,7 @@ def meme_plots(configs_and_results, plot_file_prefix, cpu_input_plot=False):
         legend_labels.append(index_label)
     for idx, (read_ratio, plot_name) in enumerate(zip(EXP_YCSB_READ_RATIOS, plot_names)):
         for plot_type, index_types, set_xlabel in ycsb_plot_spec:
-            fig, ax = _make_fixed_plot_area_figure(1.8, 1,
+            fig, ax = _make_fixed_plot_area_figure(2, 1,
                 include_xlabel=set_xlabel,
                 include_ylabel=(idx == 0),
             )
