@@ -5,6 +5,7 @@ import matplotlib.lines as mline
 import matplotlib.patches as mpatch
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
+import math
 import statistics
 
 GPU_VM_HOURLY_PRICE = 3.673
@@ -309,6 +310,8 @@ def key_length_plots(configs_and_results, plot_file_prefix, cpu_input_plot=False
             if len(markevery) == 1:
                 ydata.append(0)
             xdata = key_lengths_bytes[0:len(ydata)]
+            if len(markevery) == 1:
+                xdata[-1] = xdata[-2] + 1
             index_label = INDEX_LABELS[index_type]
             line, = ax.plot(
                 xdata, ydata,
@@ -347,7 +350,7 @@ def key_length_plots(configs_and_results, plot_file_prefix, cpu_input_plot=False
             )
             _record_max_tput(cuco_index_type, cuco_avg_values, gpu_baseline_max)
 
-            cuco_xdata = [4, 8, 16]
+            cuco_xdata = [4, 8, 9]
             inset_ax = ax.inset_axes([0.6, 0.65, 0.35, 0.3])
             cuco_line, = inset_ax.plot(
                 cuco_xdata, cuco_avg_values + [0],
@@ -365,7 +368,7 @@ def key_length_plots(configs_and_results, plot_file_prefix, cpu_input_plot=False
                 color=INDEX_STYLES[cuco_index_type]['color']
             )
             inset_ax.text(
-                16, 0, "X",
+                9, 0, "X",
                 fontsize=10, color='red', fontweight='bold',
                 ha='center', va='center', zorder=10
             )
@@ -482,8 +485,13 @@ def cpu_input_plots(configs_and_results, plot_file_prefix):
                     tputs[(index_type, input_location, result_type)] = \
                         _compute_avg_min_max_from_raw(result[result_type.name]['raw'])
 
-    legend_handles = []
-    legend_labels = []
+    legend_handles = {}
+    legend_order = [
+        IndexType.gpu_masstree, IndexType.cpu_art,
+        IndexType.gpu_chainhashtable, IndexType.cpu_masstree,
+        IndexType.gpu_cuckoohashtable, IndexType.cpu_libcuckoo,
+        IndexType.gpu_extendhashtable, IndexType.cpu_onetbb
+    ]
     for plot_name, index_types, result_types in plot_spec:
         fig, ax = _make_fixed_plot_area_figure(3.2, 1.5,
             include_xlabel=False, include_ylabel=(plot_name == 'tree'))
@@ -498,6 +506,7 @@ def cpu_input_plots(configs_and_results, plot_file_prefix):
         for group_center, result_type in zip(group_centers, result_types):
             our_ymax = 0
             our_gpu_ymax = 0
+            our_gpu_ymin = math.inf
             baseline_ymax = 0
             our_x = []
             for bar_offset, index_type in zip(bar_offsets, index_types):
@@ -516,6 +525,7 @@ def cpu_input_plots(configs_and_results, plot_file_prefix):
                         our_x.append(xdata[0])
                     elif input_location == 0:
                         our_gpu_ymax = max(our_gpu_ymax, avg_values[0])
+                        our_gpu_ymin = min(our_gpu_ymin, avg_values[0])
                     elif input_location is None:
                         baseline_ymax = max(baseline_ymax, avg_values[0])
                     facecolor = f'{color}33' if gpu_resident_input else 'none'
@@ -554,21 +564,15 @@ def cpu_input_plots(configs_and_results, plot_file_prefix):
                         )
                     plot_top = max(plot_top, max_values[0])
 
-                    if input_location is None:
-                        legend_label = INDEX_LABELS[index_type]
-                    else:
-                        input_label = 'CPU input' if input_location == 1 else 'GPU input'
-                        legend_label = f'{INDEX_LABELS[index_type]} ({input_label})'
-                    if legend_label not in legend_labels:
-                        legend_handles.append(mpatch.Patch(
+                    if input_location is None or input_location == 1:
+                        legend_handles[index_type] = mpatch.Patch(
                             facecolor=facecolor,
                             edgecolor=edgecolor,
                             hatch=hatch,
                             linewidth=linewidth,
-                        ))
-                        legend_labels.append(legend_label)
+                        )
             if baseline_ymax > 0 and our_ymax > 0:
-                text_y = our_ymax * 1.1 if our_gpu_ymax > our_ymax * 1.8 else our_gpu_ymax * 1.1
+                text_y = our_ymax * 1.1 if our_gpu_ymin > our_ymax * 1.8 else our_gpu_ymax * 1.1
                 ax.text(sum(our_x) / len(our_x), text_y, f'{our_ymax / baseline_ymax:.1f}x', fontsize=10, ha='center', va='bottom', zorder=10)
 
         ax.set_ylim(bottom=0, top=plot_top * 1.2)
@@ -582,10 +586,10 @@ def cpu_input_plots(configs_and_results, plot_file_prefix):
         plt.savefig(f'{plot_file_prefix}-{plot_name}.pdf', bbox_inches='tight')
         plt.close(fig)
 
-    fig, ax = plt.subplots(1, 1, figsize=(10, 1.1), constrained_layout=True)
+    fig, ax = plt.subplots(1, 1, figsize=(5, 0.5), constrained_layout=True)
     ax.legend(
-        legend_handles,
-        legend_labels,
+        [legend_handles[i] for i in legend_order],
+        [INDEX_LABELS[i] for i in legend_order],
         loc='center',
         ncol=4,
         handlelength=2,
@@ -701,6 +705,8 @@ def value_length_plots(configs_and_results, plot_file_prefix):
             if len(markevery) < len(value_lengths_bytes):
                 ydata.append(0)
             xdata = value_lengths_bytes[0:len(ydata)]
+            if len(markevery) < len(value_lengths_bytes) and index_type != IndexType.gpu_dycuckoo:
+                xdata[-1] = xdata[-2] + 1
             line, = ax.plot(
                 xdata, ydata,
                 label=INDEX_LABELS[index_type],
@@ -731,7 +737,7 @@ def value_length_plots(configs_and_results, plot_file_prefix):
             cuco_max_values = _convert_mops_to_bops(
                 tputs[cuco_index_type][result_type]['max'], cuco_index_type
             )
-            cuco_xdata = [4, 8, 16]
+            cuco_xdata = [4, 8, 9]
             inset_ax = ax.inset_axes([0.6, 0.7, 0.35, 0.25])
             cuco_line, = inset_ax.plot(
                 cuco_xdata, cuco_avg_values + [0],
@@ -749,7 +755,7 @@ def value_length_plots(configs_and_results, plot_file_prefix):
                 color=INDEX_STYLES[cuco_index_type]['color']
             )
             inset_ax.text(
-                16, 0, "X",
+                9, 0, "X",
                 fontsize=10, color='red', fontweight='bold',
                 ha='center', va='center', zorder=10
             )
