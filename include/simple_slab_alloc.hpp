@@ -124,8 +124,9 @@ struct device_allocator_context<simple_slab_allocator<slab_size>> {
     pointer_type slab_index = try_allocate_in_block(block_index_, tile);
     if (slab_index == invalid_pointer) {
       uint32_t trials = 1;
+      next_index_generator next_index(alloc_.total_blocks_, get_tile_id<tile_type>());
       while (slab_index == invalid_pointer && trials < alloc_.total_blocks_) {
-        block_index_ = next_index(block_index_, trials);
+        block_index_ = next_index(block_index_);
         slab_index = try_allocate_in_block(block_index_, tile);
         trials++;
       }
@@ -166,20 +167,29 @@ private:
   const device_instance_type& alloc_;
   pointer_type block_index_;
 
-  static constexpr uint32_t mix_prime = 0x9e3779b1;
   template <typename tile_type>
   DEVICE_QUALIFIER uint32_t get_tile_id() const {
     return (threadIdx.x + blockIdx.x * blockDim.x) / tile_type::size();
   }
   DEVICE_QUALIFIER pointer_type initialize_index(uint32_t tile_id) const {
-    return static_cast<pointer_type>(tile_id * mix_prime) % alloc_.total_blocks_;
+    // Fibonacci hashing spreads consecutive tile IDs
+    // then scales them into [0, total_blocks_) without modulo.
+    return __umulhi(tile_id * 0x9e3779b1, alloc_.total_blocks_);
   }
-  DEVICE_QUALIFIER pointer_type next_index(pointer_type index, uint32_t trials) const {
-    // linear probing
-    //return (index + trials) % total_blocks_;
-    // quadratic probing
-    return (index + trials * trials) % alloc_.total_blocks_;
-  }
+  struct next_index_generator {
+    const uint32_t mask_, increment_;
+    const pointer_type& total_blocks_;
+    DEVICE_QUALIFIER next_index_generator(pointer_type total_blocks, uint32_t tile_id)
+      : total_blocks_(total_blocks)
+      , mask_(0xffffffffu >> __clz(total_blocks - 1u))
+      , increment_(1013904223u + 2u * tile_id) {}
+    DEVICE_QUALIFIER pointer_type operator()(pointer_type index) const {
+      do {
+        index = (1664525u * index + increment_) & mask_;
+      } while (index >= total_blocks_);
+      return index;
+    }
+  };
   DEVICE_QUALIFIER pointer_type total_bitmap_bytes() const {
     return alloc_.total_blocks_ * (num_slabs_in_block_ / 8);
   }
